@@ -90,3 +90,10 @@ def test_sprite_id_trims_unknown_trailing_form_words(names_fx):
     dusk = Pokemon("NECROZMA_DUSK_MANE", "NECROZMA", 800, "DUSK_MANE", ("PSYCHIC", "STEEL"), 1, 1, 1)
     crowned = Pokemon("ZACIAN_CROWNED_SWORD", "ZACIAN", 888, "CROWNED_SWORD", ("FAIRY", "STEEL"), 1, 1, 1)
     assert sprite_id(dusk, n) == 10155 and sprite_id(crowned, n) == 10188
+
+
+def test_max_move_names(gm_fx, names_fx):
+    assert move_name(gm_fx.moves["VN_BM_001"], names_fx, "fr") == "Pyromax"          # Max Flare
+    assert move_name(gm_fx.moves["VN_BM_001"], names_fx, "en") == "Max Flare"
+    assert move_name(gm_fx.moves["VN_BM_019"], names_fx, "fr") == "G-Max Wildfire"   # not in PokeAPI: English
+    assert move_name(Move("X", "DARK", 0, 2500, 0, vfx="gmax_oneblow"), names_fx, "fr") == "G-Max One Blow"

@@ -115,9 +115,25 @@ def move_ident(move_id: str) -> str:
 MOVE_ALIASES = {"FUTURESIGHT": "future-sight", "SUPER_POWER": "superpower", "PYROBALL": "pyro-ball"}
 
 
+# G-Max move vfx names glue some words together ("gmax_oneblow"); official English spelling.
+GMAX_WORDS = {"oneblow": "One Blow", "rapidflow": "Rapid Flow", "vinelash": "Vine Lash", "drumsolo": "Drum Solo",
+              "goldrush": "Gold Rush", "chistrike": "Chi Strike", "foamburst": "Foam Burst", "voltcrash": "Volt Crash",
+              "windrage": "Wind Rage"}
+
+
+def _max_move_name(vfx: str, table: dict[str, str]) -> str:
+    """'max_flare' -> PokeAPI 'max-flare' (Pyromax). G-Max moves are not in PokeAPI: 'gmax_wildfire' -> 'G-Max Wildfire'."""
+    head, _, rest = vfx.partition("_")
+    if head == "gmax":
+        return "G-Max " + (GMAX_WORDS.get(rest) or rest.replace("_", " ").title())
+    return table.get(vfx.replace("_", "-")) or vfx.replace("_", " ").title()
+
+
 def move_name(move: Move, names: Names, lang: str = "fr") -> str:
     """Official name; GO variants become 'Base ++' (PLUS) or 'Base (Type)' (WEATHER_BALL_FIRE, TECHNO_BLAST_CHILL)."""
     table = names.move_fr if lang == "fr" else names.move_en
+    if move.vfx:
+        return _max_move_name(move.vfx, table)
     base_id = move.id.removesuffix("_FAST")
     plus = ""
     for suffix, mark in (("_PLUS_PLUS", " ++"), ("_PLUS", " +")):

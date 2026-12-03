@@ -136,3 +136,15 @@ def test_evolutions_carry_target_form(gm):
     b = gm.by_id()
     assert ("DARMANITAN", "GALARIAN_STANDARD") in {(e.species, e.form) for e in b["DARUMAKA_GALARIAN"].evolutions}
     assert ("RAICHU", None) in {(e.species, e.form) for e in b["PIKACHU"].evolutions}
+
+
+def test_dynamax_and_gigantamax_flags(gm):
+    b = gm.by_id()
+    assert b["CHARIZARD"].dynamax and b["CHARIZARD"].gmax_move == "VN_BM_019"
+    assert gm.moves["VN_BM_019"].type == "FIRE" and gm.moves["VN_BM_019"].vfx == "gmax_wildfire"
+    assert b["BLISSEY"].dynamax and b["BLISSEY"].gmax_move is None
+    assert b["DARMANITAN"].dynamax          # the Max template names DARMANITAN_STANDARD, merged into this row
+    assert not b["MEWTWO"].dynamax and not b["KYOGRE"].dynamax
+    assert not b["CHARIZARD_SHADOW"].dynamax and not b["CHARIZARD_MEGA_Y"].dynamax   # no Shadow or Mega Dynamax
+    assert b["CHARIZARD_SHADOW"].gmax_move is None
+    assert gm.max_moves["FIRE"] == "VN_BM_001" and len(gm.max_moves) == 18

@@ -1,4 +1,4 @@
-from pipeline.availability import FeedName, Now, load_feed, match, parse_feed_name
+from pipeline.availability import FeedName, Hatch, Now, egg_sort_key, load_eggs, load_feed, match, parse_feed_name
 
 
 def test_parse_feed_name_variants():
@@ -15,8 +15,10 @@ def test_parse_feed_name_variants():
 def test_load_feed_reads_three_files(feed_dir):
     feed = load_feed(feed_dir)
     kinds = [now.kind for _, now in feed]
-    assert kinds.count("raid") == 6 and kinds.count("egg") == 1 and kinds.count("research") == 1
+    assert kinds.count("raid") == 6 and kinds.count("egg") == 3 and kinds.count("research") == 1
     assert (FeedName("Charmander"), Now("egg", "2 km eggs", "Charmander")) in feed
+    assert (FeedName("Happiny"), Now("egg", "5 km eggs (Adventure Sync)", "Happiny")) in feed
+    assert (FeedName("Darumaka", region="GALARIAN"), Now("egg", "7 km eggs (gift)", "Galarian Darumaka")) in feed
     assert (FeedName("Charmander"), Now("research", "Catch 5 Fire-types", "Charmander")) in feed   # HTML stripped
 
 
@@ -59,3 +61,16 @@ def test_feed_name_punctuation_and_pattern_numbers():
             (parse_feed_name("Spinda 4"), Now("research", "Catch 5", "Spinda 4"))]
     now_by_id, unmatched = match(rows, {439: "Mime Jr.", 327: "Spinda"}, feed)
     assert unmatched == [] and "MIME_JR" in now_by_id and "SPINDA" in now_by_id
+
+
+def test_load_eggs_keeps_egg_kind_shiny_and_cp(feed_dir):
+    eggs = load_eggs(feed_dir)
+    assert eggs[0] == (FeedName("Charmander"), Hatch("Charmander", "2 km", "normal", True, False, 560))
+    assert eggs[1][1] == Hatch("Galarian Darumaka", "7 km", "gift", False, False, None)
+    assert eggs[2][1].kind == "adventure" and eggs[2][1].cp == 212
+
+
+def test_egg_pools_sort_by_distance_then_kind():
+    keys = [("10 km", "normal"), ("2 km", "normal"), ("5 km", "adventure"), ("5 km", "normal"), ("12 km", "normal")]
+    assert sorted(keys, key=lambda k: egg_sort_key(*k)) == [
+        ("2 km", "normal"), ("5 km", "normal"), ("5 km", "adventure"), ("10 km", "normal"), ("12 km", "normal")]

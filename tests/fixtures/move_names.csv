@@ -217,6 +217,42 @@ move_id,local_language_id,name
 611,9,Infestation
 618,5,Onde Originelle
 618,9,Origin Pulse
+757,5,Pyromax
+757,9,Max Flare
+758,5,Insectomax
+758,9,Max Flutterby
+759,5,Fulguromax
+759,9,Max Lightning
+760,5,Normalomax
+760,9,Max Strike
+761,5,Pugilomax
+761,9,Max Knuckle
+762,5,Spectromax
+762,9,Max Phantasm
+763,5,Cryomax
+763,9,Max Hailstorm
+764,5,Toxinomax
+764,9,Max Ooze
+765,5,Hydromax
+765,9,Max Geyser
+766,5,Aéromax
+766,9,Max Airstream
+767,5,Enchantomax
+767,9,Max Starfall
+768,5,Dracomax
+768,9,Max Wyrmwind
+769,5,Psychomax
+769,9,Max Mindstorm
+770,5,Lithomax
+770,9,Max Rockfall
+771,5,Sismomax
+771,9,Max Quake
+772,5,Sinistromax
+772,9,Max Darkness
+773,5,Phytomax
+773,9,Max Overgrowth
+774,5,Métallomax
+774,9,Max Steelspike
 848,5,Typhon Pyrosable
 848,9,Sandsear Storm
 885,5,Désherbaffe

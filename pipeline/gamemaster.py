@@ -21,6 +21,9 @@ COSTUME_RE = re.compile(
 )
 MOVE_KEYS = ("quickMoves", "cinematicMoves", "eliteQuickMove", "eliteCinematicMove")
 _MOVE_TEMPLATE_RE = re.compile(r"^V\d{4}_MOVE_(.+)$")
+# Max Battle modes in pokemonExtendedSettings.breadOverrides ("bread" is the Game Master's code name for Dynamax).
+DYNAMAX_MODE = "BREAD_MODE"
+GMAX_MODES = ("BREAD_DOUGH_MODE", "BREAD_DOUGH_MODE_2")
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,7 @@ class Move:
     power: float
     duration_ms: int
     energy: int
+    vfx: str | None = None   # Max Moves only: "max_flare", "gmax_wildfire" (their only name in the Game Master)
 
     @property
     def is_fast(self) -> bool:
@@ -66,6 +70,8 @@ class Pokemon:
     mega_ids: tuple[str, ...] = ()
     evolutions: tuple[Evolution, ...] = ()
     deployable: bool = True   # Game Master isDeployable: can be placed in a gym (absent for Legendary/Mythical/UB)
+    dynamax: bool = False     # can be caught as a Dynamax Pokémon in Max Battles
+    gmax_move: str | None = None   # its G-Max move id if a Gigantamax version exists
 
     @property
     def legendary(self) -> bool:
@@ -90,6 +96,7 @@ class GameMaster:
     pokemon: list[Pokemon]
     moves: dict[str, Move]
     type_chart: dict[str, dict[str, float]] = field(default_factory=dict)
+    max_moves: dict[str, str] = field(default_factory=dict)   # type -> Max Attack move id (e.g. FIRE -> VN_BM_001)
 
     def by_id(self) -> dict[str, Pokemon]:
         return {p.id: p for p in self.pokemon}
@@ -121,6 +128,9 @@ def parse(entries: list[dict]) -> GameMaster:
     chart: dict[str, dict[str, float]] = {}
     raw_rows: list[tuple[int, dict]] = []
     numeric_ids: dict[int, str] = {}   # newer moves use an int movementId; name comes from the templateId
+    max_modes: dict[tuple[str, str | None], set[str]] = {}   # (species, form suffix) -> breadMode values
+    gmax_moves: dict[tuple[str, str | None], str] = {}
+    max_moves: dict[str, str] = {}
     for e in entries:
         data = e.get("data", {})
         tid = e.get("templateId", "")
@@ -137,24 +147,35 @@ def parse(entries: list[dict]) -> GameMaster:
             moves[move_id] = Move(
                 id=move_id, type=_strip_type(m["pokemonType"]),
                 power=float(m.get("power") or 0.0), duration_ms=int(m["durationMs"]),
-                energy=int(m.get("energyDelta") or 0),
+                energy=int(m.get("energyDelta") or 0), vfx=m.get("vfxName") if move_id.startswith("VN_BM_") else None,
             )
         elif "typeEffective" in data:
             t = data["typeEffective"]
             chart[_strip_type(t["attackType"])] = dict(zip(SCALAR_ORDER, t["attackScalar"]))
         elif "pokemonSettings" in data and re.match(r"^V\d{4}_", tid):
             raw_rows.append((int(tid[1:5]), data["pokemonSettings"]))
+        elif "pokemonExtendedSettings" in data:
+            x = data["pokemonExtendedSettings"]
+            modes = {b["breadMode"] for b in x.get("breadOverrides", []) if b.get("breadMode")}
+            if modes:
+                key = (x["uniqueId"], _form_suffix(x["uniqueId"], x.get("form")))
+                max_modes.setdefault(key, set()).update(modes)
+        elif "breadMoveMappings" in data:
+            max_moves = {_strip_type(m["type"]): m["move"] for m in data["breadMoveMappings"].get("mappings", [])}
+        elif "sourdoughMoveMappingSettings" in data:
+            for m in data["sourdoughMoveMappingSettings"].get("mappings", []):
+                gmax_moves.setdefault((m["pokemonId"], _form_suffix(m["pokemonId"], m.get("form"))), m["move"])
 
     for _, p in raw_rows:
         for k in MOVE_KEYS:
             if k in p:
                 p[k] = [numeric_ids.get(m, m) if isinstance(m, int) else m for m in p[k]]
                 p[k] = [m if isinstance(m, str) else f"UNKNOWN_MOVE_{m}" for m in p[k]]
-    pokemon = _build_pokemon(raw_rows)
+    pokemon = _build_pokemon(raw_rows, max_modes, {k: v for k, v in gmax_moves.items() if v in moves})
     missing = sorted({m for p in pokemon for m in p.all_fast() + p.all_charged() if m not in moves})
     if missing:
         raise ValueError(f"Pokémon reference moves missing from the Game Master: {', '.join(missing)}")
-    return GameMaster(pokemon, moves, chart)
+    return GameMaster(pokemon, moves, chart, {t: m for t, m in max_moves.items() if m in moves})
 
 
 def _template_key(p: dict) -> tuple:
@@ -184,7 +205,9 @@ def _drop_stale_formless(raw_rows: list[tuple[int, dict]]) -> list[tuple[int, di
     return keep
 
 
-def _build_pokemon(raw_rows: list[tuple[int, dict]]) -> list[Pokemon]:
+def _build_pokemon(raw_rows: list[tuple[int, dict]], max_modes: dict | None = None,
+                   gmax_moves: dict | None = None) -> list[Pokemon]:
+    max_modes, gmax_moves = max_modes or {}, gmax_moves or {}
     groups: dict[tuple, list[tuple[int, str | None, dict]]] = {}
     for dex, p in _drop_stale_formless(raw_rows):
         species = p["pokemonId"]
@@ -216,6 +239,11 @@ def _build_pokemon(raw_rows: list[tuple[int, dict]]) -> list[Pokemon]:
                 if t.get("tempEvoId") and t.get("stats"):
                     temp_evos.setdefault(t["tempEvoId"].removeprefix(_TEMP_PREFIX), t)
         pokemon_class = (p.get("pokemonClass") or "").removeprefix(_CLASS_PREFIX) or None
+        # Several templates can collapse into one row (DARMANITAN + DARMANITAN_STANDARD): pool their Max modes.
+        forms = {m[1] for m in members}
+        modes = set().union(*(max_modes.get((species, f), set()) for f in forms))
+        gmax = next((gmax_moves[(species, f)] for f in sorted(forms, key=lambda f: f or "") if (species, f) in gmax_moves),
+                    gmax_moves.get((species, None))) if any(m in modes for m in GMAX_MODES) else None
         evolutions = tuple(Evolution(b["evolution"], int(b.get("candyCost", 0)),
                                      _form_suffix(b["evolution"], b.get("form")))
                            for b in p.get("evolutionBranch", []) if b.get("evolution"))
@@ -227,16 +255,18 @@ def _build_pokemon(raw_rows: list[tuple[int, dict]]) -> list[Pokemon]:
             parent=p.get("parentPokemonId"), buddy_km=p.get("kmBuddyDistance"),
             has_shadow=has_shadow, mega_ids=tuple(temp_evos), evolutions=evolutions,
             deployable=any(m[2].get("isDeployable") for m in members),
+            dynamax=DYNAMAX_MODE in modes or gmax is not None, gmax_move=gmax,
         )
         out.append(base)
         if has_shadow:
-            out.append(replace(base, id=f"{row_id}_SHADOW", is_shadow=True, has_shadow=False, mega_ids=()))
+            out.append(replace(base, id=f"{row_id}_SHADOW", is_shadow=True, has_shadow=False, mega_ids=(),
+                               dynamax=False, gmax_move=None))
         for mega, t in temp_evos.items():
             mtypes = tuple(_strip_type(x) for x in (t.get("typeOverride1"), t.get("typeOverride2")) if x) or types
             s = t["stats"]
             out.append(replace(base, id=f"{row_id}_{mega}", types=mtypes, mega=mega,
                                base_atk=s["baseAttack"], base_def=s["baseDefense"], base_sta=s["baseStamina"],
-                               has_shadow=False, mega_ids=(), evolutions=()))
+                               has_shadow=False, mega_ids=(), evolutions=(), dynamax=False, gmax_move=None))
     return out
 
 

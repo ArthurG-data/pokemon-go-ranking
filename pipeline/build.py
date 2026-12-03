@@ -6,11 +6,13 @@ import datetime as dt
 import json
 from pathlib import Path
 
-from .availability import Now, load_feed, match
+from .availability import FeedName, Hatch, Now, egg_sort_key, load_eggs, load_feed, match, resolver
 from .fetch import RAW_DIR, fetch_all
 from .gamemaster import TYPES, GameMaster, Pokemon, load
 from .names import ART_URL, SPRITE_URL, TYPE_NAMES_FR, Names, load_names, move_name, pokemon_name, sprite_id
-from .scoring import DEFENDER_DELAY_MS, Stats, combo, defender_rating, level40_stats
+from .pvp import load_pvp
+from .scoring import (DEFENDER_DELAY_MS, GMAX_POWER, LEVEL, MAX_ATTACK_POWER, SUPER_EFFECTIVE, Stats, bulk, combo,
+                      defender_rating, level_stats, max_move_damage, typed_combo)
 
 OUT = Path("web/data.json")
 
@@ -24,12 +26,15 @@ def _movesets(p: Pokemon, gm: GameMaster, stats: Stats) -> list[dict]:
             neutral = combo(f, c, stats, p.types)
             if neutral.rating <= 0:
                 continue
-            vs = {t: round(combo(f, c, stats, p.types, gm.type_chart[f.type][t], gm.type_chart[c.type][t]).rating, 1)
-                  for t in TYPES}
+            # Counter score against a single-type boss of each type, in TYPES order (a list keeps data.json small).
+            vs = [round(combo(f, c, stats, p.types, gm.type_chart[f.type][t], gm.type_chart[c.type][t]).rating, 1)
+                  for t in TYPES]
             out.append({
                 "fast": f_id, "charged": c_id, "type": c.type, "pure": f.type == c.type,
+                "stab2": f.type == c.type and c.type in p.types,   # both moves of the Pokémon's own type
                 "elite_tm": p.is_elite(f_id) or p.is_elite(c_id),
                 "dps": round(neutral.dps, 1), "tdo": round(neutral.tdo), "rating": round(neutral.rating, 1),
+                "atk": round(typed_combo(f, c, stats, p.types).rating, 1),   # as a c.type attacker vs a weak boss
                 "vs": vs,
             })
     out.sort(key=lambda m: -m["rating"])
@@ -58,6 +63,58 @@ def _defender(p: Pokemon, gm: GameMaster, stats: Stats, *, allow_elite: bool) ->
     if best is None or best[0] <= 0:
         return {"rating": 0, "fast": None, "charged": None}
     return {"rating": round(defender_rating(best[0], stats), 1), "fast": best[1], "charged": best[2]}
+
+
+def _dynamax(p: Pokemon, gm: GameMaster, stats: Stats) -> dict | None:
+    """Max Battle value: one Max Attack per fast-move type (its type is the fast move's), plus the G-Max move."""
+    if not p.dynamax:
+        return None
+    fast_by_type: dict[str, tuple[str, bool]] = {}
+    for f_id in p.all_fast():
+        t, elite = gm.moves[f_id].type, p.is_elite(f_id)
+        if t not in fast_by_type or (fast_by_type[t][1] and not elite):   # a regular move beats an Elite TM one
+            fast_by_type[t] = (f_id, elite)
+    max_moves = [{"type": t, "move": gm.max_moves.get(t), "fast": f_id, "elite": elite,
+                  "dmg": max_move_damage(MAX_ATTACK_POWER, t, stats, p.types, SUPER_EFFECTIVE)}
+                 for t, (f_id, elite) in sorted(fast_by_type.items())]
+    gmax = None
+    if p.gmax_move:
+        t = gm.moves[p.gmax_move].type
+        gmax = {"type": t, "move": p.gmax_move, "dmg": max_move_damage(GMAX_POWER, t, stats, p.types, SUPER_EFFECTIVE)}
+    return {"max": max_moves, "gmax": gmax, "bulk": round(bulk(stats), 1)}
+
+
+def _final_forms(start: str, children: dict[str, list[str]]) -> list[str]:
+    """Fully evolved rows reachable from `start` (empty when it does not evolve)."""
+    out, stack, seen = [], [start], set()
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        kids = children.get(cur, [])
+        if kids:
+            stack.extend(reversed(kids))
+        elif cur != start:
+            out.append(cur)
+    return out
+
+
+def _eggs(hatches: list[tuple[FeedName, Hatch]], gm: GameMaster, names: Names,
+          children: dict[str, list[str]]) -> list[dict]:
+    """Egg pools, shortest distance first. Unknown names keep their feed name (the build log already lists them)."""
+    resolve = resolver(gm.pokemon, names.species_en)
+    pools: dict[tuple[str, str], list[dict]] = {}
+    for fname, h in hatches:
+        rows = resolve(fname)
+        pool = pools.setdefault((h.egg, h.kind), [])
+        if any(e["who"] == h.who for e in pool):
+            continue
+        rid = rows[0].id if rows else None
+        pool.append({"id": rid, "who": h.who, "shiny": h.shiny, "regional": h.regional, "cp": h.cp,
+                     "evolves": _final_forms(rid, children) if rid else []})
+    ordered = sorted(pools.items(), key=lambda kv: egg_sort_key(*kv[0]))
+    return [{"egg": egg, "kind": kind, "hatches": hs} for (egg, kind), hs in ordered]
 
 
 def _sources(p: Pokemon) -> list[str]:
@@ -119,7 +176,8 @@ def _evo_line(p: Pokemon, by_id: dict[str, Pokemon], child_of: dict[str, tuple[s
     return line
 
 
-def build_data(gm: GameMaster, names: Names, now_by_id: dict[str, list[Now]], built: str | None = None) -> dict:
+def build_data(gm: GameMaster, names: Names, now_by_id: dict[str, list[Now]], built: str | None = None, *,
+               pvp: list[dict] | None = None, hatches: list[tuple[FeedName, Hatch]] | None = None) -> dict:
     species_rows: dict[str, list[Pokemon]] = {}
     for p in gm.pokemon:
         species_rows.setdefault(p.species, []).append(p)
@@ -131,10 +189,13 @@ def build_data(gm: GameMaster, names: Names, now_by_id: dict[str, list[Now]], bu
         base_of.setdefault(p.species, p)
     by_id = gm.by_id()
     child_of = _child_of(gm)
+    children: dict[str, list[str]] = {}
+    for target, (parent, _) in child_of.items():
+        children.setdefault(parent, []).append(target)
 
     rows = []
     for p in gm.pokemon:
-        stats = level40_stats(p.base_atk, p.base_def, p.base_sta, shadow=p.is_shadow)
+        stats = level_stats(p.base_atk, p.base_def, p.base_sta, shadow=p.is_shadow)
         sid = sprite_id(p, names)
         rows.append({
             "id": p.id, "species": p.species, "dex": p.dex, "form": p.form,
@@ -142,12 +203,13 @@ def build_data(gm: GameMaster, names: Names, now_by_id: dict[str, list[Now]], bu
             "types": list(p.types),
             "flags": {"legendary": p.legendary, "mythical": p.mythical, "mega": p.mega is not None, "shadow": p.is_shadow},
             "stats": {"atk": p.base_atk, "def": p.base_def, "sta": p.base_sta},
-            "l40": {"atk": round(stats.atk), "def": round(stats.dfn), "hp": stats.hp},
+            "lv": {"atk": round(stats.atk), "def": round(stats.dfn), "hp": stats.hp},
             "sprite": SPRITE_URL.format(sid), "art": ART_URL.format(sid),
             "forms": [q.id for q in species_rows[p.species] if q.id != p.id],
             "movesets": _movesets(p, gm, stats),
             "defender": _defender(p, gm, stats, allow_elite=True),
             "defender_no_elite": _defender(p, gm, stats, allow_elite=False),
+            "dynamax": _dynamax(p, gm, stats),
             "get": {
                 "evo_line": _evo_line(p, by_id, child_of, base_of, names),
                 "buddy_km": p.buddy_km,
@@ -161,9 +223,12 @@ def build_data(gm: GameMaster, names: Names, now_by_id: dict[str, list[Now]], bu
                     "power": m.power, "dur": m.duration_ms, "energy": m.energy} for m in gm.moves.values()}
     return {
         "built": built or dt.date.today().isoformat(),
+        "level": LEVEL,
         "types": [{"id": t, "name_fr": TYPE_NAMES_FR[t], "name_en": t.title()} for t in TYPES],
         "pokemon": rows,
         "moves": moves,
+        "pvp": {"source": "PvPoke", "leagues": pvp or []},
+        "eggs": _eggs(hatches or [], gm, names, children),
     }
 
 
@@ -173,14 +238,19 @@ def build(raw_dir: Path = RAW_DIR, out: Path = OUT, *, fetch: bool = True, force
     gm = load(raw_dir / "gamemaster.json")
     names = load_names(raw_dir)
     now_by_id, unmatched = match(gm.pokemon, names.species_en, load_feed(raw_dir))
-    data = build_data(gm, names, now_by_id)
+    pvp, pvp_unmatched = load_pvp(raw_dir, gm)
+    data = build_data(gm, names, now_by_id, pvp=pvp, hatches=load_eggs(raw_dir))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     rankable = sum(1 for r in data["pokemon"] if r["movesets"])
-    print(f"wrote {out}: {len(data['pokemon'])} rows ({rankable} rankable), {len(data['moves'])} moves, "
-          f"{out.stat().st_size // 1024} KB")
+    dynamax = sum(1 for r in data["pokemon"] if r["dynamax"])
+    leagues = ", ".join(f"{lg['id']} {len(lg['rows'])}" for lg in pvp) or "unavailable"
+    print(f"wrote {out}: {len(data['pokemon'])} rows ({rankable} rankable, {dynamax} Dynamax), "
+          f"{len(data['moves'])} moves, PvP: {leagues}, {len(data['eggs'])} egg pools, {out.stat().st_size // 1024} KB")
     if unmatched:
         print("feed names not matched:", ", ".join(sorted(set(unmatched))))
+    if pvp_unmatched:
+        print("PvPoke species not in the Game Master:", ", ".join(sorted(set(pvp_unmatched))))
     return data
 
 
