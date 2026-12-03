@@ -1,8 +1,9 @@
-"""'Right now' availability (raids, eggs, research) from the ScrapedDuck LeekDuck feed."""
+"""'Right now' availability (raids, eggs, research) and egg pools from the ScrapedDuck LeekDuck feed."""
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +15,8 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _NOTE_RE = re.compile(r"^(.*?)\s*\((.*)\)\s*$")
 _PUNCT_RE = re.compile(r"[^\w\s]")
 _PATTERN_NO_RE = re.compile(r"\s+\d+$")   # "Spinda 4" -> "Spinda"
+_KM_RE = re.compile(r"(\d+)\s*km")
+EGG_KINDS = ("normal", "adventure", "gift")   # display order inside one distance
 
 
 def _norm(name: str) -> str:
@@ -34,6 +37,16 @@ class Now:
     kind: str    # "raid" | "egg" | "research"
     label: str   # tier, egg distance, or research task text
     who: str     # the feed's own name, for display and for the unmatched report
+
+
+@dataclass(frozen=True)
+class Hatch:
+    who: str          # the feed's own name
+    egg: str          # "5 km"
+    kind: str         # "normal" | "adventure" (Adventure Sync reward) | "gift" (from a friend's gift)
+    shiny: bool
+    regional: bool
+    cp: int | None    # hatch CP (level 20, perfect IVs)
 
 
 def parse_feed_name(name: str) -> FeedName:
@@ -69,7 +82,8 @@ def load_feed(raw_dir: Path) -> list[tuple[FeedName, Now]]:
     for r in read("raids.json"):
         out.append((parse_feed_name(r["name"]), Now("raid", r.get("tier", "Raid"), r["name"])))
     for r in read("eggs.json"):
-        out.append((parse_feed_name(r["name"]), Now("egg", f"{r.get('eggType', '?')} eggs", r["name"])))
+        extra = " (Adventure Sync)" if r.get("isAdventureSync") else " (gift)" if r.get("isGiftExchange") else ""
+        out.append((parse_feed_name(r["name"]), Now("egg", f"{r.get('eggType', '?')} eggs{extra}", r["name"])))
     for task in read("research.json"):
         label = _TAG_RE.sub("", task.get("text", "")).strip()
         for reward in task.get("rewards", []):
@@ -78,27 +92,52 @@ def load_feed(raw_dir: Path) -> list[tuple[FeedName, Now]]:
     return out
 
 
+def load_eggs(raw_dir: Path) -> list[tuple[FeedName, Hatch]]:
+    out: list[tuple[FeedName, Hatch]] = []
+    for e in json.loads((raw_dir / "eggs.json").read_text(encoding="utf-8")):
+        if not e.get("name"):
+            continue
+        kind = "adventure" if e.get("isAdventureSync") else "gift" if e.get("isGiftExchange") else "normal"
+        cp = (e.get("combatPower") or {}).get("max")
+        out.append((parse_feed_name(e["name"]), Hatch(e["name"], e.get("eggType") or "?", kind, bool(e.get("canBeShiny")),
+                                                      bool(e.get("isRegional")), cp if isinstance(cp, int) and cp > 0 else None)))
+    return out
+
+
+def egg_sort_key(egg: str, kind: str) -> tuple:
+    m = _KM_RE.search(egg)
+    return (int(m.group(1)) if m else 999, EGG_KINDS.index(kind) if kind in EGG_KINDS else 9, egg)
+
+
 def _row_key(p: Pokemon, species_en: dict[int, str]) -> tuple:
     region, _ = split_form(p.form)
     return (_norm(species_en.get(p.dex, p.species)), p.is_shadow, p.mega, region)
 
 
-def match(pokemon: list[Pokemon], species_en: dict[int, str],
-          feed: list[tuple[FeedName, Now]]) -> tuple[dict[str, list[Now]], list[str]]:
+def resolver(pokemon: list[Pokemon], species_en: dict[int, str]) -> Callable[[FeedName], list[Pokemon]]:
+    """Feed name -> the rows it means ("Giratina (Altered)" -> the Altered row, "Charmander" -> the plain row)."""
     index: dict[tuple, list[Pokemon]] = {}
     for p in pokemon:
         index.setdefault(_row_key(p, species_en), []).append(p)
 
-    now_by_id: dict[str, list[Now]] = {}
-    unmatched: list[str] = []
-    for fname, now in feed:
+    def resolve(fname: FeedName) -> list[Pokemon]:
         rows = index.get((_norm(fname.species), fname.shadow, fname.mega, fname.region), [])
         plain = [r for r in rows if split_form(r.form)[1] is None]
         if fname.note:
             tag = set(fname.note.upper().replace("-", " ").split())
-            rows = [r for r in rows if r.form and tag <= set(r.form.split("_"))] or plain
-        else:
-            rows = plain or rows
+            return [r for r in rows if r.form and tag <= set(r.form.split("_"))] or plain
+        return plain or rows
+
+    return resolve
+
+
+def match(pokemon: list[Pokemon], species_en: dict[int, str],
+          feed: list[tuple[FeedName, Now]]) -> tuple[dict[str, list[Now]], list[str]]:
+    resolve = resolver(pokemon, species_en)
+    now_by_id: dict[str, list[Now]] = {}
+    unmatched: list[str] = []
+    for fname, now in feed:
+        rows = resolve(fname)
         if not rows:
             unmatched.append(now.who)
             continue

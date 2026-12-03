@@ -9,6 +9,7 @@ from urllib.request import urlopen
 GM_URL = "https://raw.githubusercontent.com/PokeMiners/game_masters/master/latest/latest.json"
 POKEAPI = "https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/"
 DUCK = "https://raw.githubusercontent.com/bigfoott/ScrapedDuck/data/"
+PVPOKE = "https://raw.githubusercontent.com/pvpoke/pvpoke/master/src/data/"
 
 SOURCES: dict[str, str] = {
     "gamemaster.json": GM_URL,
@@ -20,7 +21,13 @@ SOURCES: dict[str, str] = {
     "raids.json": DUCK + "raids.json",
     "eggs.json": DUCK + "eggs.json",
     "research.json": DUCK + "research.json",
+    "pvpoke_gamemaster.json": PVPOKE + "gamemaster.min.json",
+    "pvpoke_rankings_1500.json": PVPOKE + "rankings/all/overall/rankings-1500.json",
+    "pvpoke_rankings_2500.json": PVPOKE + "rankings/all/overall/rankings-2500.json",
+    "pvpoke_rankings_10000.json": PVPOKE + "rankings/all/overall/rankings-10000.json",
 }
+# The page still builds without these: the PvP tab just says the rankings are unavailable.
+OPTIONAL = {name for name in SOURCES if name.startswith("pvpoke_")}
 RAW_DIR = Path("data/raw")
 
 
@@ -50,7 +57,15 @@ def fetch_one(name: str, url: str, raw_dir: Path, *, force: bool = False, max_ag
 
 
 def fetch_all(raw_dir: Path = RAW_DIR, *, force: bool = False, **kw) -> dict[str, Path]:
-    return {name: fetch_one(name, url, raw_dir, force=force, **kw) for name, url in SOURCES.items()}
+    out: dict[str, Path] = {}
+    for name, url in SOURCES.items():
+        try:
+            out[name] = fetch_one(name, url, raw_dir, force=force, **kw)
+        except RuntimeError as exc:
+            if name not in OPTIONAL:
+                raise
+            print(f"warning: {exc}; building without it", file=sys.stderr)
+    return out
 
 
 if __name__ == "__main__":

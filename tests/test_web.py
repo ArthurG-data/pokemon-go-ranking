@@ -74,7 +74,7 @@ def test_pokemon_that_cannot_defend_show_a_dash(site, page):
     row = page.locator("table.rk tbody tr", has_text="Méga-Dracaufeu Y")
     expect(row.locator("td").last).to_have_text("–")
     page.goto(site + "#gym")
-    expect(page.locator(".crumbs")).to_contain_text("bulk weighted 3:1 over damage")
+    expect(page.locator(".page-head")).to_contain_text("bulk weighted 3:1 over damage")
 
 
 def test_sorting_reorders_the_top_n_instead_of_changing_it(site, page):
@@ -110,6 +110,70 @@ def test_counters_show_dps_with_type_effectiveness(site, page):
         page.select_option("#topn", "0")
         row = page.locator("table.rk tbody tr", has_text="Primo-Kyogre").first
         return float(row.locator("td:nth-child(5)").inner_text())
-    neutral = row_dps("WATER", "attackers")          # Water moves vs a neutral boss
-    vs_fire = row_dps("FIRE", "counters")            # same Water moves vs a Fire boss: super effective
-    assert vs_fire == pytest.approx(neutral * 1.6, rel=0.05)
+    as_attacker = row_dps("WATER", "attackers")      # Water attackers are scored vs a boss weak to Water …
+    vs_fire = row_dps("FIRE", "counters")            # … which is what a Fire boss is: same super-effective DPS
+    assert vs_fire == pytest.approx(as_attacker, rel=0.02)
+    data = page.evaluate("fetch('data.json').then(r => r.json())")
+    kyogre = next(p for p in data["pokemon"] if p["id"] == "KYOGRE_PRIMAL")
+    neutral = max(m["dps"] for m in kyogre["movesets"] if m["type"] == "WATER")
+    assert as_attacker == pytest.approx(neutral * 1.6, rel=0.05)     # both moves Water: ×1.6 on both
+
+
+def test_double_stab_movesets_are_badged(site, page):
+    page.goto(site + "#type/FIRE")
+    expect(page.locator("table.rk tbody .tag.stab2").first).to_be_visible()
+    page.goto(site + "#p/CHARIZARD")
+    expect(page.locator(".panel", has_text="Best movesets").locator(".tag.stab2").first).to_be_visible()
+
+
+def test_dynamax_tab(site, page):
+    page.goto(site + "#dmax")
+    expect(page.locator(".tabs a.on")).to_have_text("Dynamax")
+    expect(page.locator("#mode")).to_be_hidden()                    # Attackers / Counters is for type rankings only
+    expect(page.locator(".tcard[data-type]")).to_have_count(18)
+    expect(page.locator(".tcard.wide .r")).to_have_count(10)        # tanks & healers
+    page.locator('.tcard[data-type="FIRE"] .hd').click()
+    expect(page).to_have_url(site + "#dmax/FIRE")
+    gmax_row = page.locator("table.rk tbody tr", has=page.locator(".tag.gmax"), has_text="Dracaufeu")
+    expect(gmax_row).to_have_count(1)
+    expect(gmax_row).to_contain_text("G-Max Wildfire")
+    expect(page.locator("table.rk tbody tr", has_text="Pyromax").first).to_be_visible()   # plain Max Attack
+    page.goto(site + "#dmax/tanks")
+    expect(page.locator("table.rk tbody tr").first).to_contain_text("Leuphorie")         # Blissey
+    page.goto(site + "#p/CHARIZARD")
+    expect(page.locator(".panel.dmax")).to_contain_text("G-Max Wildfire")
+    page.goto(site + "#p/MEWTWO")
+    expect(page.locator(".panel.dmax")).to_have_count(0)
+
+
+def test_pvp_tab_switches_league(site, page):
+    page.goto(site + "#pvp")
+    expect(page.locator(".seg a")).to_have_count(3)
+    expect(page.locator(".seg a.on")).to_contain_text("Great League")
+    assert page.locator("table.rk tbody tr").count() > 5
+    page.locator(".seg a", has_text="Ultra League").click()
+    expect(page).to_have_url(site + "#pvp/ultra")
+    expect(page.locator(".seg a.on")).to_contain_text("Ultra League")
+    expect(page.locator("table.rk .tag.leg").first).to_be_visible()
+    page.check("#f-legendary")                                      # filters apply to PvP lists too
+    expect(page.locator("table.rk .tag.leg")).to_have_count(0)
+
+
+def test_eggs_tab(site, page):
+    page.goto(site + "#eggs")
+    data = page.evaluate("fetch('data.json').then(r => r.json())")
+    expect(page.locator(".egg")).to_have_count(len(data["eggs"]))
+    expect(page.locator(".egg .hatch")).to_have_count(sum(len(e["hatches"]) for e in data["eggs"]))
+    if any(e["kind"] == "adventure" for e in data["eggs"]):
+        expect(page.locator(".egg-adventure").first).to_contain_text("Adventure Sync")
+    evolving = next(h for e in data["eggs"] for h in e["hatches"] if h["evolves"])
+    expect(page.locator(".hatch", has=page.locator(f'a[href="#p/{evolving["id"]}"]')).first).to_contain_text("Evolves into")
+    expect(page.locator("#topn")).to_be_hidden()                   # no top-N list on this page
+
+
+@pytest.mark.parametrize("route", ["", "#type/FIRE", "#dmax", "#pvp", "#eggs", "#p/CHARIZARD"])
+def test_no_horizontal_page_scroll_on_a_phone(site, page, route):
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto(site + route)
+    expect(page.locator("#view > *").first).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")

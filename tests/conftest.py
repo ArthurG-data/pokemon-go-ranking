@@ -28,7 +28,12 @@ def write_feed(d: Path) -> None:
         {"name": "Galarian Darmanitan (Standard)", "tier": "3-Star Raids"},
         {"name": "Nonexistmon", "tier": "1-Star Raids"},
     ]), encoding="utf-8")
-    (d / "eggs.json").write_text(json.dumps([{"name": "Charmander", "eggType": "2 km"}]), encoding="utf-8")
+    egg = {"isAdventureSync": False, "isGiftExchange": False, "canBeShiny": True, "isRegional": False}
+    (d / "eggs.json").write_text(json.dumps([
+        {**egg, "name": "Charmander", "eggType": "2 km", "combatPower": {"min": 560, "max": 560}},
+        {**egg, "name": "Galarian Darumaka", "eggType": "7 km", "isGiftExchange": True, "canBeShiny": False},
+        {**egg, "name": "Happiny", "eggType": "5 km", "isAdventureSync": True, "combatPower": {"min": 212, "max": 212}},
+    ]), encoding="utf-8")
     (d / "research.json").write_text(json.dumps([
         {"text": "<span>Catch 5 Fire-types</span>", "rewards": [{"name": "Charmander"}]},
     ]), encoding="utf-8")
